@@ -114,7 +114,7 @@ pte_t *walklevel(pagetable_t pagetable, uint64 va, int alloc, int *ptelevel) {
   int levelstop = alloc == 2? 1: 0;
   for (int level = 2; level > levelstop; level--) {
     pte_t *pte = &pagetable[PX(level, va)];
-    if (level == 1 && (*pte & (PTE_V | PTE_R))) { // Superpage entry
+    if (level == 1 && (*pte & PTE_V) && (*pte & PTE_R)) { // Superpage entry
       *ptelevel = 1;
       return pte;
     } else if (*pte & PTE_V){
@@ -319,52 +319,92 @@ void uvmsuperunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
   }
 }
 
-// Allocate PTEs and physical memory to grow process from oldsz to
-// newsz, which need not be page aligned.  Returns new size or 0 on error.
-uint64 uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm) {
+uint64 uvmallochelper(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm, int superpage){
   char *mem;
   uint64 a;
-  int sz;
 
-  if (newsz < oldsz)
-    return oldsz;
-
-  if (newsz - oldsz >= SUPERPGSIZE) {
-    oldsz = SUPERPGROUNDUP(oldsz);
-    for (a = oldsz; a < newsz; a += sz) {
-      sz = SUPERPGSIZE;
+  uint64 szinc = superpage == 1 ? SUPERPGSIZE : PGSIZE;
+  for(a = oldsz; a < newsz; a += szinc){
+    if (superpage) {
       mem = superalloc();
       if (mem == 0) {
-        uvmdealloc(pagetable, a, oldsz);
+        uvmsuperdealloc(pagetable, a, oldsz);
         return 0;
       }
-      if (supermappages(pagetable, a, sz, (uint64)mem, PTE_R | PTE_U | xperm) != 0) {
+    } else {
+      mem = kalloc();
+      if (mem == 0) {
+        uvmdealloc(pagetable, a, oldsz);
+        return 0; 
+      }
+    }
+    memset(mem, 0, szinc);
+
+    if (superpage) {
+      if (supermappages(pagetable, a, SUPERPGSIZE, (uint64)mem, PTE_R|PTE_U|xperm) != 0) {
         superfree(mem);
         uvmsuperdealloc(pagetable, a, oldsz);
         return 0;
       }
-    }
-    return newsz;
-  }
-
-  oldsz = PGROUNDUP(oldsz);
-  for (a = oldsz; a < newsz; a += sz) {
-    sz = PGSIZE;
-    mem = kalloc();
-    if (mem == 0) {
-      uvmdealloc(pagetable, a, oldsz);
-      return 0;
-    }
-#ifndef LAB_SYSCALL
-    memset(mem, 0, sz);
-#endif
-    if (mappages(pagetable, a, sz, (uint64)mem, PTE_R | PTE_U | xperm) != 0) {
-      kfree(mem);
-      uvmdealloc(pagetable, a, oldsz);
-      return 0;
+    } else {
+      if(mappages(pagetable, a, PGSIZE, (uint64)mem, PTE_R|PTE_U|xperm) != 0){
+        kfree(mem);
+        uvmdealloc(pagetable, a, oldsz);
+        return 0;
+      }
     }
   }
   return newsz;
+}
+
+// Allocate PTEs and physical memory to grow process from oldsz to
+// newsz, which need not be page aligned.  Returns new size or 0 on error.
+uint64 uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm) {
+  if (newsz < oldsz)
+    return oldsz;
+
+  if (newsz - oldsz < SUPERPGSIZE) {
+    oldsz = PGROUNDUP(oldsz);
+    return uvmallochelper(pagetable, oldsz, newsz, xperm, 0);
+  }
+
+
+  if (newsz - oldsz >= SUPERPGSIZE) {
+    oldsz = PGROUNDUP(oldsz);
+    uint64 superstart = SUPERPGROUNDUP(oldsz);
+    uint64 superend = SUPERPGROUNDDOWN(newsz);
+
+    if (superstart > oldsz) {
+      if (uvmallochelper(pagetable, oldsz, superstart, xperm, 0)== 0) return 0;
+    }
+
+    if (uvmallochelper(pagetable, superstart, superend, xperm, 1) == 0) return 0;
+
+    if (newsz > superend) {
+      if (uvmallochelper(pagetable, superend, newsz, xperm, 0) == 0)  return 0;
+    }
+  }
+
+  return newsz;
+}
+
+int demotesuperpage(pagetable_t pagetable, uint64 va) {
+  int level = 0;
+  pte_t* pte = walklevel(pagetable, va, 0, &level);
+  uint64 oldpa = PTE2PA(*pte);
+  int flags = PTE_FLAGS(*pte);
+
+  pte_t* l0 = kalloc();
+  memset(l0, 0, PGSIZE);
+  for (int i = 0; i < 512; i++) {
+    void* np = kalloc();
+    memmove(np, (char*)oldpa + i * PGSIZE, PGSIZE);
+    pte_t newpte = PA2PTE(np) | flags;
+    *(l0 + i) = newpte;
+  }
+  *pte = PA2PTE(l0) | PTE_V;
+  superfree((void*)oldpa);
+  return 0;
 }
 
 // Deallocate user pages to bring the process size from oldsz to
@@ -374,6 +414,12 @@ uint64 uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm) {
 uint64 uvmdealloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz) {
   if (newsz >= oldsz)
     return oldsz;
+  int level = 0;
+  walklevel(pagetable, newsz, 0, &level);
+  if (level == 1){
+    demotesuperpage(pagetable, SUPERPGROUNDDOWN(newsz));
+  }
+
 
   if (PGROUNDUP(newsz) < PGROUNDUP(oldsz)) {
     int npages = (PGROUNDUP(oldsz) - PGROUNDUP(newsz)) / PGSIZE;
@@ -434,25 +480,6 @@ int uvmcopy(pagetable_t old, pagetable_t new, uint64 sz) {
   uint flags;
   int szinc = PGSIZE;
 
-  // for (i = 0; i < sz; i += szinc) {
-  //   if ((pte = walk(old, i, 0)) == 0)
-  //     continue;
-  //   if ((*pte & PTE_V) == 0) {
-  //     continue;
-  //   }
-  //   szinc = PGSIZE;
-  //   pa = PTE2PA(*pte);
-  //   flags = PTE_FLAGS(*pte);
-  //   if ((mem = kalloc()) == 0)
-  //     goto err;
-  //   memmove(mem, (char *)pa, PGSIZE);
-  //   if (mappages(new, i, PGSIZE, (uint64)mem, flags) != 0) {
-  //     kfree(mem);
-  //     goto err;
-  //   }
-  // }
-  //
-  //
   for (i = 0; i < sz; i += szinc) {
     int ptelevel;
     if ((pte = walklevel(old, i, 0, &ptelevel)) == 0)

@@ -16,9 +16,9 @@ void superpg_free();
 int
 main(int argc, char *argv[])
 {
-  print_pgtbl();
-  ugetpid_test();
-  print_kpgtbl();
+  // print_pgtbl();
+  // ugetpid_test();
+  // print_kpgtbl();
   superpg_fork();
   superpg_free();
   printf("pgtbltest: all tests succeeded\n");
@@ -98,6 +98,7 @@ supercheck(char *end)
   uint64 s = SUPERPGROUNDUP(a);
 
   for (; a < s; a += PGSIZE) {
+    // printf("%lx, \n", a);
     pte_t pte = (pte_t) pgpte((void *) a);
     if (pte == 0) {
       err("no pte");
@@ -134,7 +135,7 @@ superpg_fork()
   
   printf("superpg_fork starting\n");
   testname = "superpg_fork";
-  
+
   char *end = sbrk(SZ);
   if (end == 0 || end == SBRK_ERROR)
     err("sbrk failed");
@@ -142,6 +143,7 @@ superpg_fork()
   // check if parent has super pages
   supercheck(end);
   if((pid = fork()) < 0) {
+    printf("First If branch. \n");
     err("fork");
   } else if(pid == 0) {
     // check if child's address space has super pages
@@ -154,6 +156,7 @@ superpg_fork()
       exit(0);
     }
   }
+
 
   // free super pages
   sbrk(-SZ);

@@ -261,6 +261,10 @@ growproc(int n)
     if((sz = uvmalloc(p->pagetable, sz, sz + n, PTE_W)) == 0) {
       return -1;
     }
+    // if (n == 8 * SUPERPGSIZE) {
+    //   printf("Im here!!! \n");
+    //   vmprint(p->pagetable);
+    // }
   } else if(n < 0){
     sz = uvmdealloc(p->pagetable, sz, sz + n);
   }
