@@ -6,6 +6,7 @@
 #include "proc.h"
 #include "defs.h"
 
+
 struct spinlock tickslock;
 uint ticks;
 
@@ -81,8 +82,14 @@ usertrap(void)
     kexit(-1);
 
   // give up the CPU if this is a timer interrupt.
-  if(which_dev == 2)
+  if(which_dev == 2) {
+    // int tickpassed = p->altf.tickpassed;
+    int interval = p->altf.interval;
+    if (interval != -1) {
+      p->altf.tickpassed++;
+    }
     yield();
+  }
 
   prepare_return();
 
@@ -126,8 +133,22 @@ prepare_return(void)
   x |= SSTATUS_SPIE; // enable interrupts in user mode
   w_sstatus(x);
 
+
+  // ------------------- sigalarm handling --------------------------
+  int tickpassed = p->altf.tickpassed;
+  int interval = p->altf.interval;
+  int handlerRunning = p->handlerRunning;
+
+  if ( interval != -1 && (tickpassed >= interval) && !handlerRunning) {
+    uint64 handlerAddr = (uint64)(p->altf.handler);
+    p->altf.tickpassed = 0;
+    memmove(&p->altf.tf, p->trapframe, sizeof(struct trapframe));
+    p->handlerRunning = 1;
+    w_sepc(handlerAddr);
+  } else {
+    w_sepc(p->trapframe->epc);
+  }
   // set S Exception Program Counter to the saved user pc.
-  w_sepc(p->trapframe->epc);
 }
 
 // interrupts and exceptions from kernel code go here via kernelvec,

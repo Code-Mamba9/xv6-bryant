@@ -145,6 +145,10 @@ found:
   memset(&p->context, 0, sizeof(p->context));
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
+  p->altf.interval = -1;
+  p->altf.handler = 0;
+  p->altf.tickpassed = 0;
+  p->handlerRunning = 0;
 
   return p;
 }

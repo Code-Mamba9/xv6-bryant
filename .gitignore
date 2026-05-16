@@ -2,7 +2,7 @@
 _*
 *.o
 *.d
-*.asm
+# *.asm
 *.sym
 *.img
 vectors.S
@@ -26,4 +26,5 @@ barrier
 *.dSYM
 *.pcap
 TAGS
+*.asm
 

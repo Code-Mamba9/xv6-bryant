@@ -149,3 +149,19 @@ printfinit(void)
 {
   initlock(&pr.lock, "pr");
 }
+
+void backtrace() {
+  uint64 fp = r_fp();
+  uint64 s0;
+  uint64 ra;
+  uint64 pg = PGROUNDDOWN(fp);
+  
+  while (PGROUNDDOWN(fp) == pg) {
+    s0 = fp - 16;
+    ra = fp - 8;
+    printf("0x%lx \n", *(uint64*)ra);
+
+    uint64 newfp = *(uint64*) s0;
+    fp = newfp;
+  }
+}
