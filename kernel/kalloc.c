@@ -18,25 +18,38 @@ struct run {
   struct run *next;
 };
 
-struct {
+struct kmem {
   struct spinlock lock;
   struct run *freelist;
-} kmem;
+};
+
+struct kmem kmems[NCPU];
 
 void
 kinit()
 {
-  initlock(&kmem.lock, "kmem");
+  for(int i = 0; i < NCPU; i++)
+    initlock(&kmems[i].lock, "kmem");
   freerange(end, (void*)PHYSTOP);
 }
 
 void
 freerange(void *pa_start, void *pa_end)
 {
-  char *p;
-  p = (char*)PGROUNDUP((uint64)pa_start);
-  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE)
-    kfree(p);
+  char *p = (char*)PGROUNDUP((uint64)pa_start);
+  struct run *r;
+
+  // Distribute the initial pages round-robin across the per-CPU lists.
+  int cpu = 0;
+  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE) {
+    memset(p, 1, PGSIZE);
+    r = (struct run*)p;
+    acquire(&kmems[cpu].lock);
+    r->next = kmems[cpu].freelist;
+    kmems[cpu].freelist = r;
+    release(&kmems[cpu].lock);
+    cpu = (cpu + 1) % NCPU;
+  }
 }
 
 // Free the page of physical memory pointed at by pa,
@@ -56,10 +69,13 @@ kfree(void *pa)
 
   r = (struct run*)pa;
 
-  acquire(&kmem.lock);
-  r->next = kmem.freelist;
-  kmem.freelist = r;
-  release(&kmem.lock);
+  push_off();
+  int id = cpuid();
+  acquire(&kmems[id].lock);
+  r->next = kmems[id].freelist;
+  kmems[id].freelist = r;
+  release(&kmems[id].lock);
+  pop_off();
 }
 
 // Allocate one 4096-byte page of physical memory.
@@ -70,11 +86,26 @@ kalloc(void)
 {
   struct run *r;
 
-  acquire(&kmem.lock);
-  r = kmem.freelist;
+  push_off();
+  int id = cpuid();
+
+  acquire(&kmems[id].lock);
+  r = kmems[id].freelist;
   if(r)
-    kmem.freelist = r->next;
-  release(&kmem.lock);
+    kmems[id].freelist = r->next;
+  release(&kmems[id].lock);
+
+  // Our own list was empty; steal a page from another CPU.
+  for(int i = 0; r == 0 && i < NCPU; i++) {
+    if(i == id)
+      continue;
+    acquire(&kmems[i].lock);
+    r = kmems[i].freelist;
+    if(r)
+      kmems[i].freelist = r->next;
+    release(&kmems[i].lock);
+  }
+  pop_off();
 
   if(r)
     memset((char*)r, 5, PGSIZE); // fill with junk
